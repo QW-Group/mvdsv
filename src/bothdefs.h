@@ -261,6 +261,7 @@ float	Q_atof (const char *str);
 
 char	*va (const char *format, ...);
 
+char *Q_strupr(char *text);
 void	*Q_malloc (size_t size);
 void	*Q_calloc (size_t n, size_t size);
 #define Q_calloc_named(n, size, name) (Q_calloc(n, size))

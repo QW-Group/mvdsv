@@ -20,6 +20,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "qwsvdef.h"
 
+char *Q_strupr(char *text)
+{
+	for (char *p = text; *p; ++p) {
+		*p = toupper((unsigned char)*p);
+	}
+	return text;
+}
+
 /*
 ============
 va

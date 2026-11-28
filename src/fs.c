@@ -42,7 +42,8 @@ typedef enum
 {
 	FS_LOAD_NONE     = 1,
 	FS_LOAD_FILE_PAK = 2,
-	FS_LOAD_FILE_ALL = FS_LOAD_FILE_PAK
+	FS_LOAD_FROM_PAKLST = 32,
+	FS_LOAD_FILE_ALL = FS_LOAD_FILE_PAK | FS_LOAD_FROM_PAKLST
 } FS_Load_File_Types;
 
 /*
@@ -82,6 +83,9 @@ FORWARD DEFINITION
 */
 
 static searchpath_t *FS_AddPathHandle(char *probablepath, searchpathfuncs_t *funcs, void *handle, qbool copyprotect, qbool istemporary, FS_Load_File_Types loadstuff);
+
+static void FS_AddGameSearchPath(const char *dir, FS_Load_File_Types loadstuff);
+static void FS_ReloadPackFiles_f(void);
 
 /*
 =============================================================================
@@ -306,6 +310,55 @@ typedef struct
 	char *parentdesc;
 } wildpaks_t;
 
+static int FS_AddPak(char *pathto, char *pakname, searchpath_t *search, searchpathfuncs_t *funcs)
+{
+	vfsfile_t 		*vfs;
+	flocation_t 	loc;
+	char 			pakfile[MAX_OSPATH];
+	void			*handle;
+	char 			*ext;
+
+	ext = COM_FileExtension(pakname);
+	if (!funcs) {
+		if (strcasecmp(ext, "pak") == 0)
+			funcs = &packfilefuncs;
+#ifdef WITH_ZIP
+		else if (strcasecmp(ext, "pk3") == 0)
+			funcs = &zipfilefuncs;
+		else if (strcasecmp(ext, "pk4") == 0)
+			funcs = &zipfilefuncs;
+#endif	// WITH_ZIP
+#ifdef DOOMWADS
+		else if (strcasecmp(ext, "wad") == 0)
+			funcs = &doomwadfilefuncs;
+#endif
+		else
+		{
+			Con_Printf("Unknown pak file type");
+			return -1;
+		}
+	}
+
+	/* Check the pak exists */
+	if (!search->funcs->FindFile(search->handle, &loc, pakname, NULL))
+		return 1;	//not found..
+
+	/* Load the pak file */
+	snprintf(pakfile, sizeof(pakfile), "%s%s", pathto, pakname);
+	vfs = search->funcs->OpenVFS(search->handle, &loc, "r");
+	if (!vfs)
+		return -1;
+	handle = funcs->OpenNew(vfs, pakfile);
+	if (!handle) {
+		VFS_CLOSE(vfs);
+		return -1;
+	}
+	snprintf (pakfile, sizeof(pakfile), "%s%s/", pathto, pakname);
+	FS_AddPathHandle(pakfile, funcs, handle, true, false, FS_LOAD_FILE_ALL);
+
+	return 0;
+}
+
 /*
 ================
 FS_AddWildDataFiles
@@ -366,39 +419,75 @@ static void FS_AddDataFiles(char *pathto, searchpath_t *parent, char *extension,
 {
 	int				i;
 	char			pakfile[MAX_OSPATH];
-	wildpaks_t		wp = {0};
+	wildpaks_t wp;
+	FILE *pak_lst;
 
-	// first load all the numbered pak files.
 	for (i = 0; ; i++)
 	{
-		void		*handle;
-		vfsfile_t	*vfs;
-		flocation_t	loc = {0};
-
+		// try lower-case first
 		snprintf (pakfile, sizeof(pakfile), "pak%i.%s", i, extension);
-		if (!parent->funcs->FindFile(parent->handle, &loc, pakfile, NULL))
-			break;	//not found..
-		snprintf (pakfile, sizeof(pakfile), "%spak%i.%s", pathto, i, extension);
-		vfs = parent->funcs->OpenVFS(parent->handle, &loc, "rb");
-		if (!vfs)
-			break;
-		handle = funcs->OpenNew (vfs, pakfile);
-		if (!handle)
-		{
-			VFS_CLOSE(vfs);
-			break;
+		if (FS_AddPak(pathto, pakfile, parent, funcs)) {
+			// originals might be PAK0.PAK, try again
+			Q_strupr(pakfile);
+			if (FS_AddPak(pathto, pakfile, parent, funcs)) {
+				break;
+			}
 		}
-		snprintf (pakfile, sizeof(pakfile), "%spak%i.%s/", pathto, i, extension);
-		FS_AddPathHandle(pakfile, funcs, handle, true, false, FS_LOAD_FILE_ALL);
 	}
 
-	// now load the random ones.
-	snprintf (pakfile, sizeof (pakfile), "*.%s", extension);
-	wp.funcs = funcs;
-	wp.parentdesc = pathto;
-	wp.parentpath = parent;
-	parent->funcs->EnumerateFiles(parent->handle, pakfile, FS_AddWildDataFiles, &wp);
+	/* VFS-FIXME: Sure there is a better way to do this.... */
+	snprintf (pakfile, sizeof (pakfile), "%s/pak.lst", pathto);
+	pak_lst = fopen(pakfile, "r");
+	if (!pak_lst) {
+		snprintf (pakfile, sizeof (pakfile), "*.%s", extension);
+		wp.funcs = funcs;
+		wp.parentdesc = pathto;
+		wp.parentpath = parent;
+		parent->funcs->EnumerateFiles(parent->handle, pakfile, FS_AddWildDataFiles, &wp);
+	} else {
+		fclose(pak_lst);
+	}
 }
+
+static void FS_AddUserPaks(char *dir, searchpath_t *parent, FS_Load_File_Types loadstuff)
+{
+	FILE	*f;
+	char	pakfile[MAX_OSPATH];
+	char	userpak[MAX_OSPATH];
+
+	// add paks listed in paks.lst
+	snprintf (pakfile, sizeof (pakfile), "%s/pak.lst", dir);
+	f = fopen(pakfile, "r");
+	if (f) {
+		int len;
+		while (1) {
+			if (!fgets(userpak, MAX_OSPATH, f))
+				break;
+			len = strlen(userpak);
+			while (len && (userpak[len - 1] == '\n' || userpak[len - 1] == '\r')) {
+				userpak[--len] = '\0';
+			}
+			if (len < 5)
+				continue;
+			if (!strncasecmp(userpak,"soft",4))
+				continue;
+			FS_AddPak(dir, userpak, parent, NULL);
+		}
+		fclose(f);
+	}
+#ifndef SERVERONLY
+	// add userdir.pak
+	if (UserdirSet) {
+		snprintf (pakfile, sizeof (pakfile), "%s.pak", userdirfile);
+		FS_AddPak(dir, pakfile, parent, NULL);
+#ifdef WITH_ZIP
+		snprintf (pakfile, sizeof (pakfile), "%s.pk3", userdirfile);
+		FS_AddPak(dir, pakfile, parent, NULL);
+#endif // WITH_ZIP
+	}
+#endif
+}
+
 
 /*
 ================
@@ -428,6 +517,8 @@ static searchpath_t *FS_AddPathHandle(char *probablepath, searchpathfuncs_t *fun
 	// add any data files too.
 	if (loadstuff & FS_LOAD_FILE_PAK)
 		FS_AddDataFiles(probablepath, search, "pak", &packfilefuncs);//q1/hl/h2/q2
+	if (loadstuff & FS_LOAD_FROM_PAKLST)
+		FS_AddUserPaks(probablepath, search, loadstuff);
 
 	return search;
 }
@@ -436,33 +527,46 @@ static searchpath_t *FS_AddPathHandle(char *probablepath, searchpathfuncs_t *fun
 ================
 FS_AddGameDirectory
 
-Sets fs_gamedir, adds the directory to the head of the path,
-then loads and adds pak0.pak pak1.pak ...
+Sets com_gamedir, adds the directory to the head of the path,
+then loads and adds pak1.pak pak2.pak ...
 ================
 */
 static void FS_AddGameDirectory (char *dir, FS_Load_File_Types loadstuff)
 {
 	char *p;
-	searchpath_t *search;
 
-	if ((p = strrchr(dir, '/')))
+	if ((p = strrchr(dir, '/')) != NULL)
 		strlcpy (com_gamedirfile, ++p, sizeof (com_gamedirfile));
 	else
 		strlcpy (com_gamedirfile, dir, sizeof (com_gamedirfile));
 
-	strlcpy (fs_gamedir, dir, sizeof (fs_gamedir));
+	if (fs_gamedir != dir) strlcpy (fs_gamedir, dir, sizeof (fs_gamedir));
+
+	FS_AddGameSearchPath(dir, loadstuff);
+}
+
+static void FS_AddGameSearchPath(const char *dir, FS_Load_File_Types loadstuff)
+{
+	size_t size;
+	searchpath_t *search;
+	char *p;
+	char tmp_path[MAX_OSPATH];
 
 	for (search = fs_searchpaths; search; search = search->next)
 	{
 		if (search->funcs != &osfilefuncs)
-			continue; // ignore packs and such.
+			continue;
 
-		if (!strcasecmp(search->handle, fs_gamedir))
+		if (!strcasecmp(search->handle, dir))
 			return; //already loaded (base paths?)
 	}
 
 	// add the directory to the search path
-	FS_AddPathHandle (va("%s/", dir), &osfilefuncs, Q_strdup(dir), false, false, loadstuff);
+	size = strlen (dir) + 1;
+	p = Q_malloc(size);
+	strlcpy (p, dir, size);
+	snprintf(&tmp_path[0], sizeof(tmp_path), "%s/", dir);
+	FS_AddPathHandle (tmp_path, &osfilefuncs, p, false, false, loadstuff);
 }
 
 /*
@@ -531,6 +635,82 @@ qbool FS_SetGamedir (char *dir, qbool force)
 
 /*
 ================
+FS_ReloadPackFiles
+================
+
+Called when the client has downloaded a new pak/pk3 file
+*/
+void FS_ReloadPackFilesFlags(FS_Load_File_Types reloadflags)
+{
+	searchpath_t	*oldpaths;
+	searchpath_t	*oldbase;
+	searchpath_t	*next;
+	searchpath_t	*reversed = NULL;
+
+
+	FS_FlushFSHash();
+
+	oldpaths = fs_searchpaths;
+	fs_searchpaths = NULL;
+	oldbase = fs_base_searchpaths;
+	fs_base_searchpaths = NULL;
+
+	// New paths are prepended, so rebuild from lowest to highest priority.
+	while (oldpaths) {
+		next = oldpaths->next;
+		oldpaths->next = reversed;
+		reversed = oldpaths;
+		oldpaths = next;
+	}
+	oldpaths = reversed;
+
+	while (oldpaths) {
+		next = oldpaths->next;
+
+		if (oldpaths->funcs == &osfilefuncs) {
+			FS_AddGameSearchPath(oldpaths->handle, reloadflags);
+		}
+		// The last base path must already be in the rebuilt list.
+		if (oldbase == oldpaths) {
+			fs_base_searchpaths = fs_searchpaths;
+		}
+
+		oldpaths->funcs->ClosePath(oldpaths->handle);
+		Q_free(oldpaths);
+		oldpaths = next;
+	}
+
+	if (!fs_base_searchpaths)
+		fs_base_searchpaths = fs_searchpaths;
+}
+
+void FS_UnloadPackFiles(void)
+{
+	FS_ReloadPackFilesFlags(FS_LOAD_NONE);
+}
+
+void FS_ReloadPackFiles(void)
+{
+	FS_ReloadPackFilesFlags(FS_LOAD_FILE_ALL);
+}
+
+static void FS_ReloadPackFiles_f(void)
+{
+	if (Cmd_Argc() > 2) {
+		Con_Printf("Usage: %s [reload flags]\n", Cmd_Argv(0));
+		return;
+	}
+	if (atoi(Cmd_Argv(1))) {
+		FS_ReloadPackFilesFlags(atoi(Cmd_Argv(1)));
+	}
+	else {
+		FS_ReloadPackFilesFlags(FS_LOAD_FILE_ALL);
+	}
+	FS_Path_f();
+}
+
+/*
+================
 FS_InitModule
 
 Add commands and cvars.
@@ -539,6 +719,8 @@ Add commands and cvars.
 void FS_InitModule(void)
 {
 	Cmd_AddCommand ("path", FS_Path_f);
+	Cmd_AddCommand("fs_path", FS_Path_f);
+	Cmd_AddCommand("fs_restart", FS_ReloadPackFiles_f);
 	Cmd_AddCommand("fs_flush", FS_RefreshFSCache_f);
 	Cvar_Register(&fs_cache);
 }
@@ -581,7 +763,16 @@ void FS_InitEx(void)
 		fs_basedir[i] = 0;
 
 	// start up with id1 by default
-	FS_AddGameDirectory(va("%s/%s", fs_basedir, "id1"),     FS_LOAD_FILE_ALL);
+	{
+		char path[MAX_OSPATH];
+
+		if (FS_FormatOSPath(path, sizeof(path), "%s/id1", fs_basedir)) {
+			if (!COM_FileExists(path)) {
+				FS_FormatOSPath(path, sizeof(path), "%s/ID1", fs_basedir);
+			}
+			FS_AddGameDirectory(path, FS_LOAD_FILE_ALL);
+		}
+	}
 	FS_AddGameDirectory(va("%s/%s", fs_basedir, "qw"),      FS_LOAD_FILE_ALL);
 
 	// any set gamedirs will be freed up to here
