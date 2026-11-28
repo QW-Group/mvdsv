@@ -736,7 +736,7 @@ void Cmd_AddCommand (const char *cmd_name, xcommand_t function)
 		}
 	}
 
-	cmd = (cmd_function_t *) Hunk_Alloc (sizeof(cmd_function_t));
+	cmd = (cmd_function_t *) Hunk_AllocName (sizeof(cmd_function_t), "cmd");
 	cmd->name = cmd_name;
 	cmd->function = function;
 	cmd->next = cmd_functions;

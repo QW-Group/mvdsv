@@ -33,6 +33,30 @@ static void Cache_FreeHigh(int new_high_hunk);
 #define Cache_Init(...)
 #endif
 
+// With AddressSanitizer, free hunk memory is poisoned and temporary
+// allocations end in a poisoned redzone, so reads past the end of a loaded
+// file or into freed hunk memory are reported. The server-only cache lives
+// in the free space, so it is left out there.
+#if !defined(SERVERONLY) && defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HUNK_ASAN
+#endif
+#endif
+#if !defined(SERVERONLY) && defined(__SANITIZE_ADDRESS__)
+#define HUNK_ASAN
+#endif
+
+#ifdef HUNK_ASAN
+#include <sanitizer/asan_interface.h>
+#define HUNK_TEMP_REDZONE 1024
+#define Hunk_Poison(p, n) ASAN_POISON_MEMORY_REGION((p), (n))
+#define Hunk_Unpoison(p, n) ASAN_UNPOISON_MEMORY_REGION((p), (n))
+#else
+#define HUNK_TEMP_REDZONE 0
+#define Hunk_Poison(p, n) ((void)(p), (void)(n))
+#define Hunk_Unpoison(p, n) ((void)(p), (void)(n))
+#endif
+
 //============================================================================
 
 #define HUNK_SENTINEL 0x1df001ed
@@ -85,12 +109,11 @@ Otherwise, allocations with the same name will be totaled up before printing.
 void Hunk_Print(qbool all)
 {
 	hunk_t  *h, *next, *endlow, *starthigh, *endhigh;
-	int     count, sum;
+	int     sum;
 	int     totalblocks;
 	char    name[9];
 
 	name[8] = 0;
-	count = 0;
 	sum = 0;
 	totalblocks = 0;
 
@@ -125,7 +148,6 @@ void Hunk_Print(qbool all)
 		}
 
 		next = (hunk_t *)((byte *)h + h->size);
-		count++;
 		totalblocks++;
 		sum += h->size;
 
@@ -140,7 +162,6 @@ void Hunk_Print(qbool all)
 			if (!all) {
 				Con_Printf("          :%8ikb %8s (TOTAL)\n", sum / 1024, name);
 			}
-			count = 0;
 			sum = 0;
 		}
 
@@ -179,6 +200,10 @@ void *Hunk_AllocName(int size, const char *name)
 	size = sizeof(hunk_t) + ((size + 15) & ~15);
 
 	if (hunk_size - hunk_low_used - hunk_high_used < size) {
+		if ((int)developer.value)
+		{
+			Hunk_Print(true);
+		}
 #ifdef SERVERONLY
 		Sys_Error("Hunk_AllocName: Not enough RAM allocated. Try starting using \"-mem 64\" (or more) on the command line.");
 #else
@@ -191,6 +216,7 @@ void *Hunk_AllocName(int size, const char *name)
 
 	Cache_FreeLow(hunk_low_used);
 
+	Hunk_Unpoison(h, size);
 	memset(h, 0, size);
 
 	h->size = size;
@@ -200,19 +226,15 @@ void *Hunk_AllocName(int size, const char *name)
 	return (void *)(h + 1);
 }
 
-/*
-===================
-Hunk_Alloc
-===================
-*/
-void *Hunk_Alloc(int size)
-{
-	return Hunk_AllocName(size, "unknown");
-}
-
 int	Hunk_LowMark(void)
 {
 	return hunk_low_used;
+}
+
+/* Address just past the last low hunk allocation. */
+void *Hunk_LowEnd(void)
+{
+	return hunk_base + hunk_low_used;
 }
 
 void Hunk_FreeToLowMark(int mark)
@@ -221,6 +243,7 @@ void Hunk_FreeToLowMark(int mark)
 		Sys_Error("Hunk_FreeToLowMark: bad mark %i, hunk_low_used = %i", mark, hunk_low_used);
 	}
 	memset(hunk_base + mark, 0, hunk_low_used - mark);
+	Hunk_Poison(hunk_base + mark, hunk_low_used - mark);
 	hunk_low_used = mark;
 }
 
@@ -234,7 +257,9 @@ static void Hunk_FreeToHighMark(int mark)
 	if (mark < 0 || mark > hunk_high_used) {
 		Sys_Error("Hunk_FreeToHighMark: bad mark %i", mark);
 	}
+	Hunk_Unpoison(hunk_base + hunk_size - hunk_high_used, hunk_high_used - mark);
 	memset(hunk_base + hunk_size - hunk_high_used, 0, hunk_high_used - mark);
+	Hunk_Poison(hunk_base + hunk_size - hunk_high_used, hunk_high_used - mark);
 	hunk_high_used = mark;
 }
 
@@ -246,6 +271,7 @@ Hunk_HighAllocName
 static void *Hunk_HighAllocName(int size, char *name)
 {
 	hunk_t *h;
+	int requested = size;
 
 	if (size < 0) {
 		Sys_Error("Hunk_HighAllocName: bad size: %i", size);
@@ -255,7 +281,7 @@ static void *Hunk_HighAllocName(int size, char *name)
 	Hunk_Check();
 #endif
 
-	size = sizeof(hunk_t) + ((size + 15)&~15);
+	size = sizeof(hunk_t) + ((size + 15)&~15) + HUNK_TEMP_REDZONE;
 
 	if (hunk_size - hunk_low_used - hunk_high_used < size) {
 #ifdef SERVERONLY
@@ -270,10 +296,12 @@ static void *Hunk_HighAllocName(int size, char *name)
 
 	h = (hunk_t *)(hunk_base + hunk_size - hunk_high_used);
 
+	Hunk_Unpoison(h, size);
 	memset(h, 0, size);
 	h->size = size;
 	h->sentinel = HUNK_SENTINEL;
 	strlcpy(h->name, name, sizeof(h->name));
+	Hunk_Poison((byte *)(h + 1) + requested, size - (int)sizeof(hunk_t) - requested);
 
 	return (void *)(h + 1);
 }
@@ -592,8 +620,6 @@ void Cache_Init_Commands(void)
 	Cmd_AddCommand("flush", Cache_Flush);
 	Cmd_AddCommand("cache_print", Cache_Print);
 	Cmd_AddCommand("cache_report", Cache_Report);
-
-	Cmd_AddCommand("hunk_print", Hunk_Print_f);
 }
 
 #ifndef WITH_DP_MEM
@@ -698,9 +724,14 @@ Memory_Init
 void Memory_Init(void *buf, int size)
 {
 	hunk_base = (byte *)buf;
-	hunk_size = size;
+	// High allocations are carved down from the end in multiples of 16 bytes,
+	// so the end needs the same alignment as the start.
+	hunk_size = size & ~15;
 	hunk_low_used = 0;
 	hunk_high_used = 0;
+	Hunk_Poison(hunk_base, hunk_size);
 
 	Cache_Init();
+
+	Cmd_AddCommand("hunk_print", Hunk_Print_f);
 }
