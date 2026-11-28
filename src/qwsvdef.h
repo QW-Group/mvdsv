@@ -79,7 +79,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sha1.h"
 #include "sha3.h"
 
-#define SV_HAS_LEGACY_QTV_VIEWERS
 #include "server.h"
 
 #include "sv_world.h"
