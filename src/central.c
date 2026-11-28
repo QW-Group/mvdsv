@@ -3,41 +3,55 @@
 
 #include "qwsvdef.h"
 #include <curl/curl.h>
+#ifndef SERVERONLY
+#include "quakedef.h"
+#endif
 
-#define GENERATE_CHALLENGE_PATH     "Authentication/GenerateChallenge"
-#define VERIFY_RESPONSE_PATH        "Authentication/VerifyResponse"
-#define CHECKIN_PATH                "ServerApi/Checkin"
-#define MIN_CHECKIN_PERIOD          60
-
-#ifdef _WIN32
+#if defined(_WIN32) && defined(SV_WINDOWS_MVDSV)
 #pragma comment(lib, "libcurld.lib")
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "wldap32.lib")
 #endif
 
+#define GENERATE_CHALLENGE_PATH     "Authentication/GenerateChallenge"
+#define CHALLENGETEXT_RESPONSE_PATH "Authentication/GenerateResponse"
+#define VERIFY_RESPONSE_PATH        "Authentication/VerifyResponse"
+#define CHECKIN_PATH                "ServerApi/Checkin"
+#define MIN_CHECKIN_PERIOD          60
+
+#ifndef SERVERONLY
+// Have set this to read-only to stop this accidentally on-purpose being set to another site by someone else's config
+static cvar_t cl_www_address = { "cl_www_address", "https://badplace.eu/", CVAR_ROM };
+#else
 static cvar_t sv_www_address = { "sv_www_address", "" };
-static cvar_t sv_www_authkey = { "sv_www_authkey", "" };
+static cvar_t sv_www_authkey = { "sv_www_authkey", "", CVAR_NOTFROMSERVER | CVAR_NOUNSAFEEXPAND };
 static cvar_t sv_www_checkin_period = { "sv_www_checkin_period", "60" };
+
+static void Web_ConstructServerURL(char* url, const char* path, int sizeof_url);
+#endif
 
 static CURLM* curl_handle = NULL;
 
 static double last_checkin_time;
+
+static void Web_ConstructGenericURL(const char* base_url, char* url, const char* path, int sizeof_url);
 
 #define MAX_RESPONSE_LENGTH    (4096*2)
 
 struct web_request_data_s;
 
 typedef void(*web_response_func_t)(struct web_request_data_s* req, qbool valid);
-static void Web_ConstructURL(char* url, const char* path, int sizeof_url);
-static int utf_encode_string(char* value, char* encoded_value);
-static void Web_SubmitRequestForm(const char* url, struct curl_httppost *first_form_ptr, struct curl_httppost *last_form_ptr, web_response_func_t callback, const char* requestId, void* internal_data);
+
+#ifdef SERVERONLY
+static void Web_SubmitRequestFormServer(const char* url, struct curl_httppost* first_form_ptr, struct curl_httppost* last_form_ptr, web_response_func_t callback, const char* requestId, void* internal_data);
+#endif
 
 typedef struct web_request_data_s {
 	CURL*               handle;
 	double              time_sent;
 
-	// response from server
-	char                response[MAX_RESPONSE_LENGTH];
+	// Keep room for the terminator after a full response.
+	char                response[MAX_RESPONSE_LENGTH + 1];
 	size_t              response_length;
 
 	// form data
@@ -52,48 +66,53 @@ typedef struct web_request_data_s {
 	struct web_request_data_s* next;
 } web_request_data_t;
 
-static int utf8Encode(char in, char* out1, char* out2) {
-	if (in <= 0x7F) {
-		// <= 127 is encoded as single byte, no translation
-		*out1 = in;
-		return 1;
-	}
-	else {
-		// Two byte characters... 5 bits then 6
-		*out1 = 0xC0 | ((in >> 6) & 0x1F);
-		*out2 = 0x80 | (in & 0x3F);
-		return 2;
-	}
-}
-
 static web_request_data_t* web_requests;
 
-static qbool CheckFileExists(const char* path)
-{
-	FILE* f;
-	if (!(f = fopen(path, "rb"))) {
-		return false;
-	}
-	fclose(f);
-	return true;
-}
-
-size_t Web_StandardTokenWrite(void* buffer, size_t size, size_t nmemb, void* userp)
+static size_t Web_StandardTokenWrite(void* buffer, size_t size, size_t nmemb, void* userp)
 {
 	web_request_data_t* data = (web_request_data_t*)userp;
-	size_t available = sizeof(data->response) - data->response_length;
-	if (size * nmemb > available) {
-		Con_DPrintf("WWW: Response too large, size*nmemb = %d, available %d\n", size * nmemb, available);
+	size_t available = MAX_RESPONSE_LENGTH - data->response_length;
+	size_t length;
+
+	if (size && nmemb > available / size) {
+		Con_DPrintf("WWW: Response exceeds %d bytes\n", MAX_RESPONSE_LENGTH);
 		return 0;
 	}
-	else if (size * nmemb > 0) {
-		Con_DPrintf("WWW: response received, writing %d bytes\n", size * nmemb);
-		memcpy(data->response + data->response_length, buffer, size * nmemb);
-		data->response_length += size * nmemb;
-		Con_DPrintf("WWW: response_length now %d bytes\n", data->response_length);
+	length = size * nmemb;
+	if (length) {
+		Con_DPrintf("WWW: response received, writing %zu bytes\n", length);
+		memcpy(data->response + data->response_length, buffer, length);
+		data->response_length += length;
+		Con_DPrintf("WWW: response_length now %zu bytes\n", data->response_length);
 	}
-	return size * nmemb;
+	return length;
 }
+
+static void Web_SubmitRequestFormGeneric(const char* url, struct curl_httppost* first_form_ptr, struct curl_httppost* last_form_ptr, web_response_func_t callback, const char* requestId, void* internal_data)
+{
+	CURL* req = curl_easy_init();
+	web_request_data_t* data = (web_request_data_t*)Q_malloc(sizeof(web_request_data_t));
+
+	data->onCompleteCallback = callback;
+	data->time_sent = curtime;
+	data->internal_data = internal_data;
+	data->handle = req;
+	data->request_id = requestId && requestId[0] ? Q_strdup(requestId) : NULL;
+	data->first_form_ptr = first_form_ptr;
+
+	curl_easy_setopt(req, CURLOPT_URL, url);
+	curl_easy_setopt(req, CURLOPT_WRITEDATA, data);
+	curl_easy_setopt(req, CURLOPT_WRITEFUNCTION, Web_StandardTokenWrite);
+	if (first_form_ptr) {
+		curl_easy_setopt(req, CURLOPT_POST, 1L);
+		curl_easy_setopt(req, CURLOPT_HTTPPOST, first_form_ptr);
+	}
+
+	curl_multi_add_handle(curl_handle, req);
+	data->next = web_requests;
+	web_requests = data;
+}
+
 
 typedef struct response_field_s {
 	const char* name;
@@ -109,7 +128,6 @@ static int ProcessWebResponse(web_request_data_t* req, response_field_t* fields,
 
 	// Response should be multiple lines, <Key>:<Value>\n
 	// For multi-line values, prefix end of line with $
-	req->response[req->response_length] = '\0';
 	while ((colon = strchr(start, ':'))) {
 		newline = strchr(colon, '\n');
 		if (newline) {
@@ -143,7 +161,24 @@ static int ProcessWebResponse(web_request_data_t* req, response_field_t* fields,
 	return total_fields;
 }
 
-void Auth_GenerateChallengeResponse(web_request_data_t* req, qbool valid)
+#ifdef SERVERONLY
+static int utf_encode_string(char* value, char* encoded_value);
+
+static int utf8Encode(char in, char* out1, char* out2) {
+	if (in <= 0x7F) {
+		// <= 127 is encoded as single byte, no translation
+		*out1 = in;
+		return 1;
+	}
+	else {
+		// Two byte characters... 5 bits then 6
+		*out1 = 0xC0 | ((in >> 6) & 0x1F);
+		*out2 = 0x80 | (in & 0x3F);
+		return 2;
+	}
+}
+
+static void Auth_GenerateChallengeResponse(web_request_data_t* req, qbool valid)
 {
 	client_t* client = (client_t*) req->internal_data;
 	const char* response = NULL;
@@ -161,6 +196,10 @@ void Auth_GenerateChallengeResponse(web_request_data_t* req, qbool valid)
 	}
 
 	req->internal_data = NULL;
+	if (!valid) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Failure contacting central server.\n");
+		return;
+	}
 	ProcessWebResponse(req, fields, sizeof(fields) / sizeof(fields[0]));
 
 	if (response && !strcmp(response, "Success") && challenge) {
@@ -184,6 +223,49 @@ void Auth_GenerateChallengeResponse(web_request_data_t* req, qbool valid)
 	}
 }
 
+// Initial stage of login: ask server to create challenge/response pair
+// Connected client to supply the response in order to prove identity
+void Central_GenerateChallenge(client_t* client, const char* username, qbool during_login)
+{
+	char url[512];
+	struct curl_httppost* first_form_ptr = NULL;
+	struct curl_httppost* last_form_ptr = NULL;
+	CURLFORMcode code;
+
+	if (!sv_www_address.string[0]) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Remote logins not supported on this server\n");
+		return;
+	}
+
+	Web_ConstructServerURL(url, GENERATE_CHALLENGE_PATH, sizeof(url));
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "userName",
+		CURLFORM_COPYCONTENTS, username,
+		CURLFORM_END
+	);
+
+	if (code != CURL_FORMADD_OK) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Failed to generate challenge (0: %u)\n", code);
+		return;
+	}
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "status",
+		CURLFORM_COPYCONTENTS, during_login ? "0" : "1",
+		CURLFORM_END
+	);
+
+	if (code != CURL_FORMADD_OK) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Failed to generate challenge (1: %u)\n", code);
+		return;
+	}
+
+	client->login_request_time = curtime;
+	Web_SubmitRequestFormServer(url, first_form_ptr, last_form_ptr, Auth_GenerateChallengeResponse, NULL, client);
+}
+
+// Final stage of login: verify challenge/response with central server
 void Auth_ProcessLoginAttempt(web_request_data_t* req, qbool valid)
 {
 	client_t* client = (client_t*) req->internal_data;
@@ -205,6 +287,10 @@ void Auth_ProcessLoginAttempt(web_request_data_t* req, qbool valid)
 	req->internal_data = NULL;
 	if (client->login_request_time != req->time_sent) {
 		// Ignore result, subsequent request sent
+		return;
+	}
+	if (!valid) {
+		SV_LoginWebFailed(client);
 		return;
 	}
 
@@ -254,6 +340,57 @@ void Auth_ProcessLoginAttempt(web_request_data_t* req, qbool valid)
 	}
 }
 
+// Final stage of login: client has supplied response to challenge, now check with central server
+void Central_VerifyChallengeResponse(client_t* client, const char* challenge, const char* response)
+{
+	char url[512];
+	struct curl_httppost* first_form_ptr = NULL;
+	struct curl_httppost* last_form_ptr = NULL;
+	CURLFORMcode code;
+
+	if (!sv_www_address.string[0]) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Remote logins not supported on this server\n");
+		return;
+	}
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "challenge",
+		CURLFORM_COPYCONTENTS, challenge,
+		CURLFORM_END
+	);
+
+	if (code != CURL_FORMADD_OK) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Failed to generate request (1: %u)\n", code);
+		return;
+	}
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "response",
+		CURLFORM_COPYCONTENTS, response,
+		CURLFORM_END
+	);
+
+	if (code != CURL_FORMADD_OK) {
+		SV_ClientPrintf2(client, PRINT_HIGH, "Failed to generate request (2: %u)\n", code);
+		return;
+	}
+
+	Web_ConstructServerURL(url, VERIFY_RESPONSE_PATH, sizeof(url));
+
+	client->login_request_time = curtime;
+	Web_SubmitRequestFormServer(url, first_form_ptr, last_form_ptr, Auth_ProcessLoginAttempt, NULL, client);
+}
+
+static qbool CheckFileExists(const char* path)
+{
+	FILE* f;
+	if (!(f = fopen(path, "rb"))) {
+		return false;
+	}
+	fclose(f);
+	return true;
+}
+
 void Web_PostResponse(web_request_data_t* req, qbool valid)
 {
 	if (valid) {
@@ -267,10 +404,8 @@ void Web_PostResponse(web_request_data_t* req, qbool valid)
 			{ "Upload", &upload }
 		};
 
-		req->response[req->response_length] = '\0';
-
 		Con_DPrintf("Response from web server:\n");
-		Con_DPrintf(req->response);
+		Con_DPrintf("%s", req->response);
 
 		ProcessWebResponse(req, fields, sizeof(fields) / sizeof(fields[0]));
 
@@ -298,7 +433,7 @@ void Web_PostResponse(web_request_data_t* req, qbool valid)
 						}
 
 						if (CheckFileExists(demoName)) {
-							Web_ConstructURL(url, uploadPath, sizeof(url));
+							Web_ConstructServerURL(url, uploadPath, sizeof(url));
 
 							curl_formadd(&first_form_ptr, &last_form_ptr,
 								CURLFORM_PTRNAME, "file",
@@ -312,7 +447,7 @@ void Web_PostResponse(web_request_data_t* req, qbool valid)
 								CURLFORM_END
 							);
 
-							Web_SubmitRequestForm(url, first_form_ptr, last_form_ptr, Web_PostResponse, "upload", NULL);
+							Web_SubmitRequestFormServer(url, first_form_ptr, last_form_ptr, Web_PostResponse, "upload", NULL);
 							Con_Printf("Uploading %s...\n", demoName);
 						}
 						else {
@@ -335,104 +470,20 @@ void Web_PostResponse(web_request_data_t* req, qbool valid)
 	}
 }
 
-static void Web_SubmitRequestForm(const char* url, struct curl_httppost *first_form_ptr, struct curl_httppost *last_form_ptr, web_response_func_t callback, const char* requestId, void* internal_data)
+static void Web_SubmitRequestFormServer(const char* url, struct curl_httppost *first_form_ptr, struct curl_httppost *last_form_ptr, web_response_func_t callback, const char* requestId, void* internal_data)
 {
-	CURL* req = curl_easy_init();
-	web_request_data_t* data = Q_malloc(sizeof(web_request_data_t));
 	curl_formadd(&first_form_ptr, &last_form_ptr,
 		CURLFORM_PTRNAME, "authKey",
 		CURLFORM_COPYCONTENTS, sv_www_authkey.string,
 		CURLFORM_END
 	);
 
-	data->onCompleteCallback = callback;
-	data->time_sent = curtime;
-	data->internal_data = internal_data;
-	data->handle = req;
-	data->request_id = requestId && requestId[0] ? strdup(requestId) : NULL;
-	data->first_form_ptr = first_form_ptr;
-
-	curl_easy_setopt(req, CURLOPT_URL, url);
-	curl_easy_setopt(req, CURLOPT_WRITEDATA, data);
-	curl_easy_setopt(req, CURLOPT_WRITEFUNCTION, Web_StandardTokenWrite);
-	if (first_form_ptr) {
-		curl_easy_setopt(req, CURLOPT_POST, 1);
-		curl_easy_setopt(req, CURLOPT_HTTPPOST, first_form_ptr);
-	}
-
-	curl_multi_add_handle(curl_handle, req);
-	data->next = web_requests;
-	web_requests = data;
+	Web_SubmitRequestFormGeneric(url, first_form_ptr, last_form_ptr, callback, requestId, internal_data);
 }
 
-void Central_VerifyChallengeResponse(client_t* client, const char* challenge, const char* response)
+static void Web_ConstructServerURL(char* url, const char* path, int sizeof_url)
 {
-	char url[512];
-	struct curl_httppost *first_form_ptr = NULL;
-	struct curl_httppost *last_form_ptr = NULL;
-
-	if (!sv_www_address.string[0]) {
-		SV_ClientPrintf2(client, PRINT_HIGH, "Remote logins not supported on this server\n");
-		return;
-	}
-
-	curl_formadd(&first_form_ptr, &last_form_ptr,
-		CURLFORM_PTRNAME, "challenge",
-		CURLFORM_COPYCONTENTS, challenge,
-		CURLFORM_END
-	);
-
-	curl_formadd(&first_form_ptr, &last_form_ptr,
-		CURLFORM_PTRNAME, "response",
-		CURLFORM_COPYCONTENTS, response,
-		CURLFORM_END
-	);
-
-	Web_ConstructURL(url, VERIFY_RESPONSE_PATH, sizeof(url));
-
-	client->login_request_time = curtime;
-	Web_SubmitRequestForm(url, first_form_ptr, last_form_ptr, Auth_ProcessLoginAttempt, NULL, client);
-}
-
-void Central_GenerateChallenge(client_t* client, const char* username, qbool during_login)
-{
-	char url[512];
-	struct curl_httppost *first_form_ptr = NULL;
-	struct curl_httppost *last_form_ptr = NULL;
-
-	if (!sv_www_address.string[0]) {
-		SV_ClientPrintf2(client, PRINT_HIGH, "Remote logins not supported on this server\n");
-		return;
-	}
-
-	Web_ConstructURL(url, GENERATE_CHALLENGE_PATH, sizeof(url));
-
-	curl_formadd(&first_form_ptr, &last_form_ptr,
-		CURLFORM_PTRNAME, "userName",
-		CURLFORM_COPYCONTENTS, username,
-		CURLFORM_END
-	);
-
-	curl_formadd(&first_form_ptr, &last_form_ptr,
-		CURLFORM_PTRNAME, "status",
-		CURLFORM_COPYCONTENTS, during_login ? "0" : "1",
-		CURLFORM_END
-	);
-
-	client->login_request_time = curtime;
-	Web_SubmitRequestForm(url, first_form_ptr, last_form_ptr, Auth_GenerateChallengeResponse, NULL, client);
-}
-
-static void Web_ConstructURL(char* url, const char* path, int sizeof_url)
-{
-	strlcpy(url, sv_www_address.string, sizeof_url);
-	if (url[strlen(url) - 1] != '/') {
-		strlcat(url, "/", sizeof_url);
-	}
-	while (*path == '/') {
-		++path;
-	}
-	strlcat(url, path, sizeof_url);
+	Web_ConstructGenericURL(sv_www_address.string, url, path, sizeof_url);
 }
 
 #define MAX_ENCODED_STRINGLEN 128
@@ -539,7 +590,7 @@ static void Web_SendRequest(qbool post)
 		return;
 	}
 
-	Web_ConstructURL(url, Cmd_Argv(1), sizeof(url));
+	Web_ConstructServerURL(url, Cmd_Argv(1), sizeof(url));
 
 	requestId = Cmd_Argv(2);
 	if (requestId[0]) {
@@ -554,7 +605,7 @@ static void Web_SendRequest(qbool post)
 		return;
 	}
 
-	Web_SubmitRequestForm(url, first_form_ptr, last_form_ptr, Web_PostResponse, requestId, NULL);
+	Web_SubmitRequestFormServer(url, first_form_ptr, last_form_ptr, Web_PostResponse, requestId, NULL);
 }
 
 int utf_encode_string(char* value, char* encoded_value)
@@ -637,7 +688,7 @@ static void Web_PostFileRequest_f(void)
 		return;
 	}
 
-	Web_ConstructURL(url, Cmd_Argv(1), sizeof(url));
+	Web_ConstructServerURL(url, Cmd_Argv(1), sizeof(url));
 
 	if (! CheckFileExists(path)) {
 		Con_Printf("Failed to open file\n");
@@ -660,7 +711,38 @@ static void Web_PostFileRequest_f(void)
 		return;
 	}
 
-	Web_SubmitRequestForm(url, first_form_ptr, last_form_ptr, Web_PostResponse, Cmd_Argv(2), NULL);
+	Web_SubmitRequestFormServer(url, first_form_ptr, last_form_ptr, Web_PostResponse, Cmd_Argv(2), NULL);
+}
+
+static void Web_PeriodicCheck(qbool server_busy)
+{
+	if (sv_www_address.string[0] && !server_busy && curtime - last_checkin_time > max(MIN_CHECKIN_PERIOD, sv_www_checkin_period.value)) {
+		char url[512];
+
+		Web_ConstructServerURL(url, CHECKIN_PATH, sizeof(url));
+
+		Web_SubmitRequestFormServer(url, NULL, NULL, Web_PostResponse, NULL, NULL);
+
+		last_checkin_time = curtime;
+	}
+	else if (server_busy) {
+		last_checkin_time = curtime;
+	}
+}
+#else
+#define Web_PeriodicCheck(...)
+#endif // SERVERONLY
+
+static void Web_ConstructGenericURL(const char* base_url, char* url, const char* path, int sizeof_url)
+{
+	strlcpy(url, base_url, sizeof_url);
+	if (url[strlen(url) - 1] != '/') {
+		strlcat(url, "/", sizeof_url);
+	}
+	while (*path == '/') {
+		++path;
+	}
+	strlcat(url, path, sizeof_url);
 }
 
 void Central_ProcessResponses(void)
@@ -668,7 +750,10 @@ void Central_ProcessResponses(void)
 	CURLMsg* msg;
 	int running_handles = 0;
 	int messages_in_queue = 0;
-	qbool server_busy = false;
+
+	if (!curl_handle) {
+		return;
+	}
 
 	if (!last_checkin_time) {
 		last_checkin_time = curtime;
@@ -676,8 +761,6 @@ void Central_ProcessResponses(void)
 	}
 
 	curl_multi_perform(curl_handle, &running_handles);
-
-	server_busy = running_handles || GameStarted();
 
 	while ((msg = curl_multi_info_read(curl_handle, &messages_in_queue))) {
 		if (msg->msg == CURLMSG_DONE) {
@@ -694,10 +777,8 @@ void Central_ProcessResponses(void)
 					// Remove from queue immediately
 					*list_pointer = this->next;
 
-					if (this->request_id && !strcmp(this->request_id, "upload")) {
-						this = this;
-					}
 					if (this->onCompleteCallback) {
+						this->response[this->response_length] = '\0';
 						if (result == CURLE_OK) {
 							this->onCompleteCallback(this, true);
 						}
@@ -730,18 +811,8 @@ void Central_ProcessResponses(void)
 		}
 	}
 
-	if (sv_www_address.string[0] && !server_busy && curtime - last_checkin_time > max(MIN_CHECKIN_PERIOD, sv_www_checkin_period.value)) {
-		char url[512];
-
-		Web_ConstructURL(url, CHECKIN_PATH, sizeof(url));
-
-		Web_SubmitRequestForm(url, NULL, NULL, Web_PostResponse, NULL, NULL);
-
-		last_checkin_time = curtime;
-	}
-	else if (server_busy) {
-		last_checkin_time = curtime;
-	}
+	// Periodically check in when idle
+	Web_PeriodicCheck(running_handles || GameStarted());
 }
 
 void Central_Shutdown(void)
@@ -749,24 +820,145 @@ void Central_Shutdown(void)
 	if (curl_handle) {
 		curl_multi_cleanup(curl_handle);
 		curl_handle = NULL;
+#ifdef SERVERONLY
+		curl_global_cleanup();
+#endif
 	}
-
-	curl_global_cleanup();
 }
 
 void Central_Init(void)
 {
-	curl_global_init(CURL_GLOBAL_DEFAULT);
-
+#ifdef SERVERONLY
 	Cvar_Register(&sv_www_address);
 	Cvar_Register(&sv_www_authkey);
 	Cvar_Register(&sv_www_checkin_period);
+	if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+		return;
+	}
+#else
+	Cvar_Register(&cl_www_address);
+#endif
 
 	curl_handle = curl_multi_init();
 
-	if (curl_handle) {
-		Cmd_AddCommand("sv_web_get", Web_GetRequest_f);
-		Cmd_AddCommand("sv_web_post", Web_PostRequest_f);
-		Cmd_AddCommand("sv_web_postfile", Web_PostFileRequest_f);
+#ifdef SERVERONLY
+	if (!curl_handle) {
+		curl_global_cleanup();
+		return;
+	}
+	Cmd_AddCommand("sv_web_get", Web_GetRequest_f);
+	Cmd_AddCommand("sv_web_post", Web_PostRequest_f);
+	Cmd_AddCommand("sv_web_postfile", Web_PostFileRequest_f);
+#endif
+}
+
+#ifndef SERVERONLY
+static void Web_ConstructClientURL(char* url, const char* path, int sizeof_url)
+{
+	Web_ConstructGenericURL(cl_www_address.string, url, path, sizeof_url);
+}
+
+// Web response to client asking for challenge response text
+void Auth_FindChallengeResponse(web_request_data_t* req, qbool valid)
+{
+	const char* challengeText = req->request_id;
+	const char* result = NULL;
+	const char* responseText = NULL;
+	const char* message = NULL;
+	response_field_t fields[] = {
+		{ "Result", &result },
+		{ "Response", &responseText },
+		{ "Message", &message }
+	};
+
+	if (strcmp(cl.auth_challenge, challengeText)) {
+		// Ignore result, subsequent request sent
+		return;
+	}
+
+	req->internal_data = NULL;
+	ProcessWebResponse(req, fields, sizeof(fields) / sizeof(fields[0]));
+
+	if (result && !strcmp(result, "Success") && responseText) {
+		char buffer[256];
+
+		strlcpy(buffer, "cmd login-response ", sizeof(buffer));
+		strlcat(buffer, responseText, sizeof(buffer));
+		strlcat(buffer, "\n", sizeof(buffer));
+
+		Com_Printf("Responding to challenge...\n");
+
+		Cbuf_AddTextEx(&cbuf_main, buffer);
+	}
+	else if (message) {
+		Com_Printf("Error receiving challenge response: %s\n", message);
+	}
+	else {
+		// Maybe add CURLOPT_ERRORBUFFER?
+		Com_Printf("Error receiving challenge response: unknown error\n");
 	}
 }
+
+// Called when //challenge received from server
+void Central_FindChallengeResponse(const char* token, const char* challengeText)
+{
+	char url[512];
+	struct curl_httppost* first_form_ptr = NULL;
+	struct curl_httppost* last_form_ptr = NULL;
+	CURLFORMcode code;
+	SHA1_CTX context;
+	unsigned char hash[DIGEST_SIZE];
+	char hash_buffer[128] = { 0 };
+
+	if (!cl_www_address.string[0]) {
+		Com_Printf("cl_www_address not configured: please authenticate manually\n");
+		return;
+	}
+
+	// FIXME: something stronger
+	SHA1Init(&context);
+	SHA1Update(&context, (unsigned char*)challengeText, strlen(challengeText));
+	SHA1Update(&context, (unsigned char*)"^", 1);
+	SHA1Update(&context, (unsigned char*)token, strlen(token));
+	SHA1Final(hash, &context);
+
+	strlcpy(hash_buffer, bin2hex(hash), sizeof(hash_buffer));
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "hashalg",
+		CURLFORM_COPYCONTENTS, "sha1",
+		CURLFORM_END
+	);
+	if (code != CURL_FORMADD_OK) {
+		curl_formfree(first_form_ptr);
+		Con_Printf("Failed to generate form (0: %u)\n", code);
+		return;
+	}
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "authKey",
+		CURLFORM_COPYCONTENTS, hash_buffer,
+		CURLFORM_END
+	);
+	if (code != CURL_FORMADD_OK) {
+		curl_formfree(first_form_ptr);
+		Con_Printf("Failed to generate form (0: %u)\n", code);
+		return;
+	}
+
+	code = curl_formadd(&first_form_ptr, &last_form_ptr,
+		CURLFORM_PTRNAME, "challenge",
+		CURLFORM_COPYCONTENTS, challengeText,
+		CURLFORM_END
+	);
+	if (code != CURL_FORMADD_OK) {
+		curl_formfree(first_form_ptr);
+		Con_Printf("Failed to generate form (0: %u)\n", code);
+		return;
+	}
+
+	Web_ConstructClientURL(url, CHALLENGETEXT_RESPONSE_PATH, sizeof(url));
+
+	Web_SubmitRequestFormGeneric(url, first_form_ptr, last_form_ptr, Auth_FindChallengeResponse, challengeText, NULL);
+}
+#endif
