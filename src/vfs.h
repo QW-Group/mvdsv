@@ -85,8 +85,6 @@ typedef struct
 	// returns a handle to a new pak/path
 	void	*(*OpenNew)(vfsfile_t *file, const char *desc);	
 
-	int		(*GeneratePureCRC) (void *handle, int seed, int usepure);
-
 	vfsfile_t *(*OpenVFS)(void *handle, flocation_t *loc, char *mode);
 } searchpathfuncs_t;
 
@@ -149,6 +147,12 @@ extern searchpathfuncs_t osfilefuncs;
 //====================
 // PACK (*pak) Support
 //====================
+
+typedef struct
+{
+	char	name[MAX_QPATH];
+	int		filepos, filelen;
+} packfile_t;
 
 extern searchpathfuncs_t packfilefuncs;
 
