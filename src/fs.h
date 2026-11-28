@@ -47,6 +47,7 @@ void FS_FileBase (const char *in, char *out);
 
 void FS_WriteFile (char *filename, void *data, int len);
 
+byte *FS_LoadGameConfig(const char *path, const char **search_path);
 byte *FS_LoadGameTempFile (const char *path, int *len);
 byte *FS_LoadGameHunkFile (const char *path, int *len);
 void FS_CreatePath (char *path);
@@ -92,6 +93,7 @@ void			VFS_FLUSH  (struct vfsfile_s *vf);
 char		   *VFS_GETS   (struct vfsfile_s *vf, char *buffer, int buflen);
 qbool			VFS_COPYPROTECTED(struct vfsfile_s *vf);
 
+vfsfile_t *FS_OpenGameConfig(const char *path, const char **search_path);
 vfsfile_t *FS_OpenVFS(const char *filename, char *mode, relativeto_t relativeto);
 qbool FS_FormatOSPath(char *out, size_t size, const char *format, ...);
 

@@ -69,7 +69,9 @@ qbool			filesystemchanged = true;
 int				fs_hash_dups = 0;
 int				fs_hash_files = 0;
 
-cvar_t fs_cache = {"fs_cache", "1"};
+static void OnChange_fs_cache(cvar_t *var, char *value, qbool *cancel);
+
+cvar_t fs_cache = {"fs_cache", "1", 0, OnChange_fs_cache};
 
 /*
 =============================================================================
@@ -173,6 +175,18 @@ void FS_FlushFSHash(void)
 	filesystemchanged = true;
 }
 
+static void FS_RefreshFSCache_f(void)
+{
+	filesystemchanged = true;
+}
+
+static void OnChange_fs_cache(cvar_t *var, char *value, qbool *cancel)
+{
+	if (!var->value && Q_atof(value)) {
+		filesystemchanged = true;
+	}
+}
+
 /*
 ============
 FS_RebuildFSHash
@@ -207,56 +221,60 @@ static void FS_RebuildFSHash(void)
 
 /*
 ============
-FS_FLocateFile
+FS_LocateFile
 
-Finds the file in the search path.
-Look FSLF_ReturnType_e definition so you know that it returns.
+Finds a file in the search path, optionally using the cache.
+FSLF_ReturnType_e selects how the result is returned.
 ============
 */
-int FS_FLocateFile(const char *filename, FSLF_ReturnType_e returntype, flocation_t *loc)
+static int FS_LocateFile(const char *filename, FSLF_ReturnType_e returntype, flocation_t *loc, qbool use_cache)
 {
-	int				depth = 0;
-	int				len;
-	searchpath_t	*search;
-	char			cleanpath[MAX_OSPATH];
-	void			*pf = NULL;
+	int             depth = 0;
+	int             len;
+	searchpath_t    *search;
+	char            cleanpath[MAX_OSPATH];
+	void            *pf = NULL;
 
 	filename = FS_GetCleanPath(filename, cleanpath, sizeof(cleanpath));
-	if (!filename)
+	if (!filename) {
 		goto fail;
+	}
 
- 	if (fs_cache.value)
-	{
-		if (filesystemchanged)
+	if (use_cache && fs_cache.value) {
+		if (filesystemchanged) {
 			FS_RebuildFSHash();
+		}
 		pf = Hash_GetInsensitive(filesystemhash, filename);
-		if (!pf)
+		if (!pf) {
 			goto fail;
+		}
 	}
 
 	//
 	// search through the path, one element at a time.
 	//
-	for (search = fs_searchpaths ; search ; search = search->next)
-	{
-		if (search->funcs->FindFile(search->handle, loc, filename, pf))
-		{
-			if (loc)
-			{
+	for (search = fs_searchpaths; search; search = search->next) {
+		if (search->funcs->FindFile(search->handle, loc, filename, pf)) {
+			if (loc) {
 				loc->search = search;
 				len = loc->len;
 			}
-			else
-			{
+			else {
 				len = 0;
 			}
 
 			goto out;
 		}
 
+		// The indexed directory may contain the name with different case.
+		// Search the remaining paths using the original spelling.
+		if (pf == search->handle && search->funcs == &osfilefuncs) {
+			pf = NULL;
+		}
+
 		depth += (search->funcs == &osfilefuncs || returntype == FSLFRT_DEPTH_ANYPATH);
 	}
-	
+
 fail:
 	if (loc)
 		loc->search = NULL;
@@ -264,25 +282,20 @@ fail:
 	len = -1;
 
 out:
-
-/*	Debug printing removed
- *	if (len>=0)
-	{
-		if (loc)
-			Con_Printf("Found %s:%i\n", loc->rawname, loc->len);
-		else
-			Con_Printf("Found %s\n", filename);
-	}
-	else
-		Con_Printf("Failed\n");
-*/
-
-	if (returntype == FSLFRT_IFFOUND)
+	if (returntype == FSLFRT_IFFOUND) {
 		return len != -1;
-	else if (returntype == FSLFRT_LENGTH)
+	}
+	else if (returntype == FSLFRT_LENGTH) {
 		return len;
-	else
+	}
+	else {
 		return depth;
+	}
+}
+
+int FS_FLocateFile(const char *filename, FSLF_ReturnType_e returntype, flocation_t *loc)
+{
+	return FS_LocateFile(filename, returntype, loc, true);
 }
 
 // internal struct, no point to expose it outside.
@@ -526,6 +539,7 @@ Add commands and cvars.
 void FS_InitModule(void)
 {
 	Cmd_AddCommand ("path", FS_Path_f);
+	Cmd_AddCommand("fs_flush", FS_RefreshFSCache_f);
 	Cvar_Register(&fs_cache);
 }
 
@@ -709,9 +723,11 @@ FS_OpenVFS
 This should be how all files are opened.
 ================
 */
-vfsfile_t *FS_OpenVFS(const char *filename, char *mode, relativeto_t relativeto)
+static vfsfile_t *FS_OpenVFSInternal(const char *filename, char *mode, relativeto_t relativeto,
+                                   qbool use_cache, const char **search_path)
 {
 	flocation_t loc;
+	vfsfile_t *vfs;
 	char cleanname[MAX_OSPATH];
 
 	if (strcmp(mode, "rb") && strcmp(mode, "wb") && strcmp(mode, "ab")) {
@@ -730,15 +746,24 @@ vfsfile_t *FS_OpenVFS(const char *filename, char *mode, relativeto_t relativeto)
 		if (mode[0] != 'r') {
 			return FS_OpenVFS(filename, mode, FS_GAME_OS);
 		}
-		if (!FS_FLocateFile(filename, FSLFRT_IFFOUND, &loc)) {
+		if (!FS_LocateFile(filename, FSLFRT_IFFOUND, &loc, use_cache)) {
 			return NULL;
 		}
-		return loc.search->funcs->OpenVFS(loc.search->handle, &loc, mode);
+		vfs = loc.search->funcs->OpenVFS(loc.search->handle, &loc, mode);
+		if (vfs && search_path) {
+			*search_path = loc.search->handle;
+		}
+		return vfs;
 
 	default:
 		Sys_Error("FS_OpenVFS: Bad relative path (%i)", relativeto);
 		return NULL;
 	}
+}
+
+vfsfile_t *FS_OpenVFS(const char *filename, char *mode, relativeto_t relativeto)
+{
+	return FS_OpenVFSInternal(filename, mode, relativeto, true, NULL);
 }
 
 //=======================================================================
@@ -967,58 +992,57 @@ void FS_CreatePath(char *path)
 	}
 }
 
-/*
-============
-FS_LoadFile
+typedef enum {
+	FS_LOAD_HUNK,
+	FS_LOAD_TEMP,
+	FS_LOAD_HEAP,
+} fs_load_memory_t;
 
-Filename are relative to the quake directory.
-Always appends a 0 byte to the loaded data.
-============
-*/
-static byte *FS_LoadFile (const char *path, void *allocator, int *file_length)
+// Read and close an open file, appending a zero byte to the data.
+static byte *FS_LoadFile(vfsfile_t *f, const char *path, fs_load_memory_t memory, int *file_length)
 {
-	vfsfile_t *f = FS_OpenVFS(path, "rb", FS_GAME);
 	vfserrno_t err;
 	byte *buf;
+	char base[32];
 	int len;
 
 	if (!f)
 		return NULL;
-
 	len = VFS_GETLEN(f);
+	if(len == -1) {
+		VFS_CLOSE(f);
+		return NULL;
+	}
 	if (file_length)
 		*file_length = len;
 
-	if (allocator == Hunk_AllocName)
+	// Extract the filename base name for hunk tag.
+	COM_FileBase (path, base);
+
+	if (memory == FS_LOAD_HUNK)
 	{
-		char base[32];
-		// Extract the filename base name for hunk tag.
-		FS_FileBase (path, base);
 		buf = (byte *) Hunk_AllocName (len + 1, base);
 	}
-	else if (allocator == Hunk_TempAlloc)
+	else if (memory == FS_LOAD_TEMP)
 	{
 		buf = (byte *) Hunk_TempAlloc (len + 1);
 	}
-#if 0
-	else if (allocator == Q_malloc)
+	else if (memory == FS_LOAD_HEAP)
 	{
-		buf = Q_malloc (len + 1);
+		buf = Q_malloc(len + 1);
 	}
-#endif
 	else
 	{
 		Sys_Error ("FS_LoadFile: bad usehunk\n");
 		return NULL;
 	}
 
-	if (!buf)
-	{
+	if (!buf) {
 		Sys_Error ("FS_LoadFile: not enough space for %s\n", path);
 		return NULL;
 	}
 
-	buf[len] = 0;
+	((byte *)buf)[len] = 0;
 
 	VFS_READ(f, buf, len, &err);
 	VFS_CLOSE(f);
@@ -1026,23 +1050,32 @@ static byte *FS_LoadFile (const char *path, void *allocator, int *file_length)
 	return buf;
 }
 
-byte *FS_LoadGameHunkFile (const char *path, int *len)
+byte *FS_LoadGameHeapFile(const char *path, int *len)
 {
-	return FS_LoadFile (path, Hunk_AllocName, len);
+	return FS_LoadFile(FS_OpenVFS(path, "rb", FS_GAME), path, FS_LOAD_HEAP, len);
 }
 
-byte *FS_LoadGameTempFile (const char *path, int *len)
+vfsfile_t *FS_OpenGameConfig(const char *path, const char **search_path)
 {
-	return FS_LoadFile (path, Hunk_TempAlloc, len);
+	// Configs may be added outside the engine while the file cache is active.
+	return FS_OpenVFSInternal(path, "rb", FS_GAME, false, search_path);
 }
 
-/*
-============
-FS_NextPath
+byte *FS_LoadGameConfig(const char *path, const char **search_path)
+{
+	return FS_LoadFile(FS_OpenGameConfig(path, search_path), path, FS_LOAD_HEAP, NULL);
+}
 
-Iterate along searchpaths (no packs).
-============
-*/
+byte *FS_LoadGameHunkFile(const char *path, int *len)
+{
+	return FS_LoadFile(FS_OpenVFS(path, "rb", FS_GAME), path, FS_LOAD_HUNK, len);
+}
+
+byte *FS_LoadGameTempFile(const char *path, int *len)
+{
+	return FS_LoadFile(FS_OpenVFS(path, "rb", FS_GAME), path, FS_LOAD_TEMP, len);
+}
+
 char *FS_NextPath (char *prevpath)
 {
 	searchpath_t	*s;

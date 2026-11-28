@@ -331,7 +331,7 @@ Cmd_Exec_f
 void Cmd_Exec_f (void)
 {
 	char	*f;
-	int		mark;
+	const char *search_path;
 
 	if (Cmd_Argc () != 2)
 	{
@@ -339,19 +339,17 @@ void Cmd_Exec_f (void)
 		return;
 	}
 
-	// FIXME: is this safe freeing the hunk here???
-	mark = Hunk_LowMark ();
-	f = (char *)FS_LoadGameHunkFile (Cmd_Argv(1), NULL);
+	f = (char *)FS_LoadGameConfig(Cmd_Argv(1), &search_path);
 	if (!f)
 	{
 		Con_Printf ("couldn't exec %s\n",Cmd_Argv(1));
 		return;
 	}
 
-	Con_Printf ("execing %s\n",Cmd_Argv(1));
+	Con_Printf("execing %s/%s\n", search_path, Cmd_Argv(1));
 
 	Cbuf_InsertText (f);
-	Hunk_FreeToLowMark (mark);
+	Q_free(f);
 }
 
 
