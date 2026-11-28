@@ -58,7 +58,6 @@ void Sys_Init(void)
 
 #ifdef SV_WINDOWS_MVDSV
 	timeBeginPeriod(1);
-	Cvar_Register(&sys_nostdout);
 	Cvar_Register(&sys_sleep);
 	if (!COM_CheckParm("-nopriority")) {
 		SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);

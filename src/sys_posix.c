@@ -29,7 +29,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 static pthread_mutex_t sys_spawn_mutex = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
-cvar_t sys_nostdout = {"sys_nostdout", "0"};
 cvar_t sys_extrasleep = {"sys_extrasleep", "0"};
 
 /*
@@ -444,7 +443,6 @@ is marked
 */
 void Sys_Init (void)
 {
-	Cvar_Register (&sys_nostdout);
 	Cvar_Register (&sys_extrasleep);
 }
 

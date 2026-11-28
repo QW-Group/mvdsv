@@ -21,7 +21,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "qwsvdef.h"
 #include <io.h>
 
-cvar_t sys_nostdout = {"sys_nostdout", "0"};
 cvar_t sys_sleep = {"sys_sleep", "8"};
 
 /*
