@@ -24,27 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define __COMMON_H__
 
 //============================================================================
-typedef struct sizebuf_s
-{
-	qbool allowoverflow; // if false, do a Sys_Error
-	qbool overflowed; // set to true if the buffer size failed
-	byte *data;
-	int maxsize;
-	int cursize;
-} sizebuf_t;
-
-#ifdef SERVERONLY
-#define MSG_HasOverflowHandler(m) (0)
-#else
-#define MSG_HasOverflowHandler(msg) (msg->overflow_handler != NULL)
-#endif
-
-void SZ_Clear (sizebuf_t *buf);
-void SZ_InitEx (sizebuf_t *buf, byte *data, const int length, qbool allowoverflow);
-void SZ_Init (sizebuf_t *buf, byte *data, const int length);
-void *SZ_GetSpace (sizebuf_t *buf, const int length);
-void SZ_Write (sizebuf_t *buf, const void *data, int length);
-void SZ_Print (sizebuf_t *buf, const char *data);
+#include "sizebuf.h"
 
 //============================================================================
 
