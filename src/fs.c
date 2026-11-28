@@ -124,22 +124,30 @@ FS_GetCleanPath
 
 ================
 */
+static void FS_NormalizeSlashes(char *path)
+{
+	for (; *path; ++path) {
+		if (*path == '\\') {
+			*path = '/';
+		}
+	}
+}
+
 static const char *FS_GetCleanPath(const char *pattern, char *outbuf, int outlen)
 {
-	char *s;
-
 	if (strchr(pattern, '\\'))
 	{
-		strlcpy(outbuf, pattern, outlen);
+		if (strlcpy(outbuf, pattern, outlen) >= (size_t)outlen) {
+			return NULL;
+		}
 		pattern = outbuf;
 
 		Con_Printf("Warning: \\ characters in filename %s\n", pattern);
 
-		for (s = (char*)pattern; (s = strchr(s, '\\')); s++)
-			*s = '/';
+		FS_NormalizeSlashes(outbuf);
 	}
 
-	if (*pattern == '/' || strstr(pattern, "../") || strstr(pattern, "..\\") || strstr(pattern, ":"))
+	if (*pattern == '/' || strstr(pattern, "..") || strstr(pattern, ":"))
 		Con_Printf("Error: absolute path in filename %s\n", pattern);
 	else
 		return pattern;
@@ -661,14 +669,12 @@ static vfsfile_t *FS_OpenGameOS(const char *filename, char *mode)
 {
 	char fullname[MAX_OSPATH];
 	vfsfile_t *vfs;
-	int length = snprintf(fullname, sizeof(fullname), "%s/%s/%s", fs_basedir, com_gamedirfile, filename);
-
-	if (length < 0 || (size_t)length >= sizeof(fullname))
+	if (!FS_FormatOSPath(fullname, sizeof(fullname), "%s/%s/%s", fs_basedir, com_gamedirfile, filename))
 		return NULL;
 
 	vfs = VFSOS_Open(fullname, mode);
 	if (mode[0] != 'r') {
-		if (!vfs) {
+		if (!vfs && !FS_UnsafeFilename(filename)) {
 			FS_CreatePath(fullname);
 			vfs = VFSOS_Open(fullname, mode);
 		}
@@ -705,66 +711,34 @@ This should be how all files are opened.
 */
 vfsfile_t *FS_OpenVFS(const char *filename, char *mode, relativeto_t relativeto)
 {
-	flocation_t loc = {0};
-	vfsfile_t *vfs = NULL;
+	flocation_t loc;
 	char cleanname[MAX_OSPATH];
-	char fullname[MAX_OSPATH];
 
-	//blanket-bans
-	filename = FS_GetCleanPath(filename, cleanname, sizeof(cleanname));
-	if (!filename)
+	if (strcmp(mode, "rb") && strcmp(mode, "wb") && strcmp(mode, "ab")) {
 		return NULL;
+	}
 
-	if (strcmp(mode, "rb"))
-		if (strcmp(mode, "wb"))
-			if (strcmp(mode, "ab"))
-				return NULL; //urm, unable to write/append
+	switch (relativeto) {
+	case FS_NONE_OS:
+		return VFSOS_Open(filename, mode);
 
-	/* General opening of files */
-	switch (relativeto)
-	{
-	case FS_NONE_OS: 	//OS access only, no paks, open file as is
-		snprintf(fullname, sizeof(fullname), "%s", filename);
-		return VFSOS_Open(fullname, mode);
-
-	case FS_GAME_OS:	// OS access only, no packs
-		return FS_OpenGameOS(filename, mode);
+	case FS_GAME_OS:
+		filename = FS_GetCleanPath(filename, cleanname, sizeof(cleanname));
+		return filename ? FS_OpenGameOS(filename, mode) : NULL;
 
 	case FS_GAME:
-//		snprintf(fullname, sizeof(fullname), "%s/%s/%s", fs_basedir, com_gamedirfile, filename);
-
-		// That an error attempt to write with FS_GAME, since file can be in pack file. redirect.
-		if (strchr(mode, 'w') || strchr(mode, 'a'))
+		if (mode[0] != 'r') {
 			return FS_OpenVFS(filename, mode, FS_GAME_OS);
-
-		// Search on path, try to open if found.
-		if (FS_FLocateFile(filename, FSLFRT_IFFOUND, &loc))
-			return loc.search->funcs->OpenVFS(loc.search->handle, &loc, mode);
-
-		return NULL;
-
-	case FS_BASE_OS:	//OS access only, no paks
-		snprintf(fullname, sizeof(fullname), "%s/%s", fs_basedir, filename);
-		return VFSOS_Open(fullname, mode);
-
-	case FS_ANY:
-		// That an error attempt to write with FS_ANY, since file can be in pack file.
-		vfs = FS_OpenVFS(filename, mode, FS_GAME);
-		if (vfs)
-			return vfs;
-
-		vfs = FS_OpenVFS(filename, mode, FS_NONE_OS);
-		if (vfs)
-			return vfs;
-
-		return NULL;
+		}
+		if (!FS_FLocateFile(filename, FSLFRT_IFFOUND, &loc)) {
+			return NULL;
+		}
+		return loc.search->funcs->OpenVFS(loc.search->handle, &loc, mode);
 
 	default:
 		Sys_Error("FS_OpenVFS: Bad relative path (%i)", relativeto);
-		break;
+		return NULL;
 	}
-
-	return NULL;
 }
 
 //=======================================================================

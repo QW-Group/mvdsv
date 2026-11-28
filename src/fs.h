@@ -74,23 +74,10 @@ typedef struct vfsfile_s {
 	qbool copyprotected;							// File found was in a pak
 } vfsfile_t;
 
-typedef enum
-{
-	FS_NONE_OS, // FIXME: probably must be removed, as not so secure...
-				// Opened with OS functions (no paks).
-				// filename.
-
-	FS_GAME_OS, // Opened with OS functions (no paks).
-				// fs_basedir/fs_gamedirfile/filename.
-
-	FS_GAME,	// Searched on path as filename, including packs.
-
-	FS_BASE_OS,	// Opened with OS functions (no paks).
-				// fs_basedir/filename.
-
-	FS_ANY		// That slightly evil, derived from ezquake.
-				// 1) FS_GAME.
-				// 2) FS_NONE_OS.
+typedef enum {
+	FS_NONE_OS, // Open a loose file at the given OS path.
+	FS_GAME_OS, // Open a loose file in userdir, home/<gamedir>, or basedir/<gamedir>.
+	FS_GAME     // Read from mounted directories and packs. Writes use FS_GAME_OS.
 } relativeto_t;
 
 // mostly analogs for stdio functions
