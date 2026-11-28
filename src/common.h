@@ -256,4 +256,20 @@ qbool COM_FileExists(char *path);
 // Name comparison: case insensitive, red/white text insensitive
 int Q_namecmp(const char* s1, const char* s2);
 
+extern char com_gamedir[MAX_OSPATH];
+extern char com_gamedirfile[MAX_QPATH];
+#define fs_gamedir com_gamedir
+
+void FS_InitFilesystem(void);
+void FS_Shutdown(void);
+long FS_FileLength(FILE *f);
+void FS_CreatePath(char *path);
+qbool FS_SetGamedir(char *dir, qbool force);
+byte *FS_LoadGameConfig(const char *path, const char **search_path);
+byte *FS_LoadGameHunkFile(const char *path, int *len);
+byte *FS_LoadGameTempFile(const char *path, int *len);
+void COM_FileBase(const char *in, char *out);
+char *COM_SkipPathWritable(char *path);
+#define COM_FindParm COM_CheckParm
+
 #endif /* !__COMMON_H__ */

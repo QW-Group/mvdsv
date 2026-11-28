@@ -127,6 +127,8 @@ void Host_Init (int argc, char **argv, int default_memsize);
 void Host_ClearMemory (void);
 
 void Con_Printf (char *fmt, ...);
+#define Com_Printf Con_Printf
+#define Com_DPrintf Con_DPrintf
 void Con_DPrintf (char *fmt, ...);
 
 #endif /* !__QWSVDEF_H__ */

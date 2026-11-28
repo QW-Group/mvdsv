@@ -28,6 +28,14 @@ char *Q_strupr(char *text)
 	return text;
 }
 
+char *Q_strlwr(char *text)
+{
+	for (char *p = text; *p; ++p) {
+		*p = tolower((unsigned char)*p);
+	}
+	return text;
+}
+
 /*
 ============
 va
@@ -747,4 +755,48 @@ char *Q_strdup_printf(const char *format, ...)
 	vsnprintf(text, (size_t)length + 1, format, args);
 	va_end(args);
 	return text;
+}
+
+void COM_FileBase (const char *in, char *out)
+{
+	const char *start, *end;
+	int	length;
+
+	if (!(end = strrchr(in, '.')))
+		end = in + strlen(in);
+
+	if (!(start = strrchr(in, '/')))
+		start = in;
+	else
+		start += 1;
+
+	length = end - start;
+	if (length < 0)
+		strcpy (out, "?empty filename?");
+	else if (length == 0)
+		out[0] = 0;
+	else {
+		if (length > 31)
+			length = 31;
+		memcpy (out, start, length);
+		out[length] = 0;
+	}
+}
+
+char *COM_SkipPathWritable (char *pathname)
+{
+	char *last;
+	char *p;
+
+	last = p = pathname;
+
+	while (*p)
+	{
+		if (*p == '/' || *p == '\\')
+			last = p + 1;
+
+		p++;
+	}
+
+	return last;
 }
