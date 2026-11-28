@@ -263,6 +263,7 @@ char	*va (const char *format, ...);
 
 void	*Q_malloc (size_t size);
 void	*Q_calloc (size_t n, size_t size);
+#define Q_calloc_named(n, size, name) (Q_calloc(n, size))
 void	*Q_realloc (void *ptr, size_t size);
 void	*Q_tryrealloc (void *ptr, size_t size);
 #define	Q_free(ptr)	if(ptr) { free(ptr); ptr = NULL; }

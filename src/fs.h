@@ -56,4 +56,56 @@ qbool FS_SetGamedir (char *dir, qbool force);
 qbool FS_UnsafeFilename(const char* name);
 qbool FS_HasAmbiguousWindowsPath(const char* name);
 
+// Virtual file interface and path modes.
+typedef enum {
+	VFSERR_NONE,
+	VFSERR_EOF
+} vfserrno_t;
+
+typedef struct vfsfile_s {
+	int (*ReadBytes) (struct vfsfile_s *file, void *buffer, int bytestoread, vfserrno_t *err);
+	int (*WriteBytes) (struct vfsfile_s *file, const void *buffer, int bytestowrite);
+	int (*Seek) (struct vfsfile_s *file, unsigned long pos, int whence);	// Returns 0 on sucess, -1 otherwise
+	unsigned long (*Tell) (struct vfsfile_s *file);
+	unsigned long (*GetLen) (struct vfsfile_s *file);	// Could give some lag
+	void (*Close) (struct vfsfile_s *file);
+	void (*Flush) (struct vfsfile_s *file);
+	qbool seekingisabadplan;
+	qbool copyprotected;							// File found was in a pak
+} vfsfile_t;
+
+typedef enum
+{
+	FS_NONE_OS, // FIXME: probably must be removed, as not so secure...
+				// Opened with OS functions (no paks).
+				// filename.
+
+	FS_GAME_OS, // Opened with OS functions (no paks).
+				// fs_basedir/fs_gamedirfile/filename.
+
+	FS_GAME,	// Searched on path as filename, including packs.
+
+	FS_BASE_OS,	// Opened with OS functions (no paks).
+				// fs_basedir/filename.
+
+	FS_ANY		// That slightly evil, derived from ezquake.
+				// 1) FS_GAME.
+				// 2) FS_NONE_OS.
+} relativeto_t;
+
+// mostly analogs for stdio functions
+void 			VFS_CLOSE  (struct vfsfile_s *vf);
+unsigned long	VFS_TELL   (struct vfsfile_s *vf);
+unsigned long	VFS_GETLEN (struct vfsfile_s *vf);
+int				VFS_SEEK   (struct vfsfile_s *vf, unsigned long pos, int whence);
+int				VFS_READ   (struct vfsfile_s *vf, void *buffer, int bytestoread, vfserrno_t *err);
+int				VFS_WRITE  (struct vfsfile_s *vf, const void *buffer, int bytestowrite);
+void			VFS_FLUSH  (struct vfsfile_s *vf);
+// return null terminated string
+char		   *VFS_GETS   (struct vfsfile_s *vf, char *buffer, int buflen);
+qbool			VFS_COPYPROTECTED(struct vfsfile_s *vf);
+
+vfsfile_t *FS_OpenVFS(const char *filename, char *mode, relativeto_t relativeto);
+qbool FS_FormatOSPath(char *out, size_t size, const char *format, ...);
+
 #endif /* !__FS_H__ */
