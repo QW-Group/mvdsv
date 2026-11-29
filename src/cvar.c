@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "qwsvdef.h"
 
+cvar_t sys_nostdout = {"sys_nostdout", "0"};
 
 static cvar_t	*cvar_hash[32];
 static cvar_t	*cvar_vars;
@@ -570,4 +571,10 @@ void Cvar_Init (void)
 #ifdef CVAR_DEBUG
 	Cmd_AddCommand ("cvar_hash_print", Cvar_Hash_Print_f);
 #endif
+
+	// Honor -nostdout before Host_Init prints the startup banner.
+	Cvar_Register(&sys_nostdout);
+	if (COM_CheckParm("-nostdout")) {
+		Cvar_Set(&sys_nostdout, "1");
+	}
 }

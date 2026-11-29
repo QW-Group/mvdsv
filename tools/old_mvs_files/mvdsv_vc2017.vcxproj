@@ -502,6 +502,7 @@
       <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</BrowseInformation>
       <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Release-NoAsm|Win32'">true</BrowseInformation>
     </ClCompile>
+    <ClCompile Include="..\..\src\com_msg.c" />
     <ClCompile Include="..\..\src\common.c">
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Disabled</Optimization>
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug-NoAsm|Win32'">Disabled</Optimization>
@@ -1103,6 +1104,7 @@
       <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</BrowseInformation>
       <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Release-NoAsm|Win32'">true</BrowseInformation>
     </ClCompile>
+    <ClCompile Include="..\..\src\sizebuf.c" />
     <ClCompile Include="..\..\src\zone.c">
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Disabled</Optimization>
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug-NoAsm|Win32'">Disabled</Optimization>
@@ -1195,6 +1197,7 @@
     <ClInclude Include="..\..\src\sv_world.h" />
     <ClInclude Include="..\..\src\hash.h" />
     <ClInclude Include="..\..\src\vfs.h" />
+    <ClInclude Include="..\..\src\sizebuf.h" />
     <ClInclude Include="..\..\src\zone.h" />
     <ClInclude Include="..\..\src\pcre\config.h" />
     <ClInclude Include="..\..\src\pcre\internal.h" />

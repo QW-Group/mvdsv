@@ -114,9 +114,22 @@ char *PR2_GetString(intptr_t num)
 	return NULL;
 }
 
+const char *PR2_GetPointerStatString(const void *address)
+{
+	if (sv_vm && sv_vm->type == VMI_NATIVE) {
+		const char *value;
+
+		// Native pointerstat points to a C string pointer. QVM uses a 32-bit string offset.
+		memcpy(&value, address, sizeof(value));
+		return value ? value : "";
+	}
+
+	return PR2_GetString(*(const string_t *)address);
+}
+
 intptr_t PR2_EntityStringLocation(string_t offset, int max_size)
 {
-	if (offset > 0 && offset < pr_edict_size * sv.max_edicts - max_size) {
+	if (offset > 0 && offset <= pr_edict_size * sv.max_edicts - max_size) {
 		return ((intptr_t)sv.game_edicts + offset);
 	}
 
@@ -165,7 +178,11 @@ char *PR2_GetEntityString(string_t num)
 		if (num <= 0)
 			return "";
 		if (sv_vm->pr2_references) {
-			num = *(string_t*)PR2_EntityStringLocation(num, sizeof(string_t));
+			const string_t *location = (const string_t *)PR2_EntityStringLocation(num, sizeof(string_t));
+			if (!location) {
+				return "";
+			}
+			num = *location;
 		}
 		return VM_ExplicitArgPtr(sv_vm, num);
 	}
@@ -428,7 +445,7 @@ void PR2_LoadProgs(void)
 
 	if ( sv_vm )
 	{
-#ifdef FTE_PEXT_CSQC
+#ifdef SV_HAS_CSQC
 		SV_ClearQCStats ();
 #endif
 	}
@@ -496,7 +513,7 @@ void PR2_ClearEdict(edict_t* e)
 	}
 }
 
-#ifdef FTE_PEXT_CSQC
+#ifdef SV_HAS_CSQC
 //===========================================================================
 // SendEntity
 //===========================================================================
@@ -579,7 +596,7 @@ void LoadFields(void)
 		while (fieldvm_p[num].name) {
 			num++;
 		}
-		f = fields = (field_t *)Hunk_Alloc(sizeof(field_t) * (num + 1));
+		f = fields = (field_t *)Hunk_AllocName(sizeof(field_t) * (num + 1), "edfields");
 		while (fieldvm_p->name){
 			f->name = (stringptr_t)fieldvm_p->name;
 			f->ofs =  fieldvm_p->ofs;

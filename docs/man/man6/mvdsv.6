@@ -99,6 +99,11 @@ UDP port used when mvdsv connects outbound as a client (e.g. QTV/spectating
 connections). Defaults to 27001. Falls back to any available dynamic port if
 the requested port is unavailable.
 .TP
+.B -nostdout
+Suppress output to standard output, including the startup banner.
+This sets \fBsys_nostdout\fP to 1. It can be set back to 0 in the server
+configuration or console.
+.TP
 .B -cheats
 Enable cheats on this server. Equivalent to setting "sv_cheats 1" in the config.
 This makes a set of cheat commands available on the QuakeWorld client:

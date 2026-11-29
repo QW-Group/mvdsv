@@ -260,66 +260,83 @@ void Cbuf_ExecuteEx (cbuf_t *cbuf)
 */
 
 /*
-===============
-Cmd_StuffCmds_f
-
 Adds command line parameters as script statements
-Commands lead with a +, and continue until a - or another +
+Commands start with + and end at the next +command or -option.
 quake +prog jctest.qp +cmd amlev1
 quake -nosound +cmd amlev1
-===============
 */
-void Cmd_StuffCmds_f (void)
+static void Cmd_QueueCommandLineRange(int first, int end)
 {
-	int i, j;
-	int s;
-	char *text, *build, c;
+	int i;
+	size_t length = 0;
+	char *text, *command;
+	const char *cursor;
 
-	// build the combined string to parse from
-	s = 0;
-	for (i = 1; i < com_argc; i++)
-		s += strlen (com_argv[i]) + 1;
-
-	if (!s)
-		return;
-
-	text = (char *) Q_malloc (s+1);
-	text[0] = 0;
-	for (i = 1; i < com_argc; i++)
-	{
-		strlcat (text, com_argv[i], s + 1);
-		if (i != com_argc-1)
-			strlcat (text, " ", s + 1);
+	for (i = first; i < end; i++) {
+		length += strlen(COM_Argv(i)) + 1;
 	}
 
-	// pull out the commands
-	build = (char *) Q_malloc (s+1);
-	build[0] = 0;
+	if (!length) {
+		return;
+	}
 
-	for (i=0 ; i<s-1 ; i++)
-	{
-		if (text[i] == '+')
-		{
-			i++;
-
-			for (j=i ; (text[j] != '+') && (text[j] != '-') && (text[j] != 0) ; j++)
-				;
-
-			c = text[j];
-			text[j] = 0;
-
-			strlcat (build, text + i, s + 1);
-			strlcat (build, "\n", s + 1);
-			text[j] = c;
-			i = j-1;
+	text = Q_malloc(length + 1);
+	text[0] = '\0';
+	for (i = first; i < end; i++) {
+		strlcat(text, COM_Argv(i), length + 1);
+		if (i != end - 1) {
+			strlcat(text, " ", length + 1);
 		}
 	}
 
-	if (build[0])
-		Cbuf_AddText (build);
+	command = Q_malloc(length + 1);
+	cursor = text;
+	while (*cursor) {
+		if (*cursor == '+') {
+			size_t command_length = 0;
 
-	Q_free (text);
-	Q_free (build);
+			++cursor;
+			while (*cursor && (*cursor != ' ' || (cursor[1] != '-' && cursor[1] != '+'))) {
+				command[command_length++] = *cursor++;
+			}
+			command[command_length++] = '\n';
+			command[command_length] = '\0';
+			Cbuf_AddText(command);
+		}
+		else if (*cursor == '-') {
+			while (*cursor && *cursor != ' ') {
+				++cursor;
+			}
+		}
+		else {
+			++cursor;
+		}
+	}
+
+	Q_free(command);
+	Q_free(text);
+}
+
+void Cmd_StuffCmds_f(void)
+{
+	int first = 1;
+	int i;
+
+	// A +set consumes two argv entries, even when its value starts with '-' or '+'.
+	for (i = first; i + 2 < COM_Argc(); i++) {
+		char *command;
+
+		if (strcasecmp(COM_Argv(i), "+set")) {
+			continue;
+		}
+		Cmd_QueueCommandLineRange(first, i);
+		command = Q_strdup_printf("set %s %s\n", COM_Argv(i + 1), COM_Argv(i + 2));
+		Cbuf_AddText(command);
+		Q_free(command);
+		i += 2;
+		first = i + 1;
+	}
+	Cmd_QueueCommandLineRange(first, COM_Argc());
 }
 
 
@@ -331,7 +348,7 @@ Cmd_Exec_f
 void Cmd_Exec_f (void)
 {
 	char	*f;
-	int		mark;
+	const char *search_path;
 
 	if (Cmd_Argc () != 2)
 	{
@@ -339,19 +356,17 @@ void Cmd_Exec_f (void)
 		return;
 	}
 
-	// FIXME: is this safe freeing the hunk here???
-	mark = Hunk_LowMark ();
-	f = (char *)FS_LoadHunkFile (Cmd_Argv(1), NULL);
+	f = (char *)FS_LoadGameConfig(Cmd_Argv(1), &search_path);
 	if (!f)
 	{
 		Con_Printf ("couldn't exec %s\n",Cmd_Argv(1));
 		return;
 	}
 
-	Con_Printf ("execing %s\n",Cmd_Argv(1));
+	Con_Printf("execing %s/%s\n", search_path, Cmd_Argv(1));
 
 	Cbuf_InsertText (f);
-	Hunk_FreeToLowMark (mark);
+	Q_free(f);
 }
 
 
@@ -738,7 +753,7 @@ void Cmd_AddCommand (const char *cmd_name, xcommand_t function)
 		}
 	}
 
-	cmd = (cmd_function_t *) Hunk_Alloc (sizeof(cmd_function_t));
+	cmd = (cmd_function_t *) Hunk_AllocName (sizeof(cmd_function_t), "cmd");
 	cmd->name = cmd_name;
 	cmd->function = function;
 	cmd->next = cmd_functions;

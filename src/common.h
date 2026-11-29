@@ -24,27 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define __COMMON_H__
 
 //============================================================================
-typedef struct sizebuf_s
-{
-	qbool allowoverflow; // if false, do a Sys_Error
-	qbool overflowed; // set to true if the buffer size failed
-	byte *data;
-	int maxsize;
-	int cursize;
-} sizebuf_t;
-
-#ifdef SERVERONLY
-#define MSG_HasOverflowHandler(m) (0)
-#else
-#define MSG_HasOverflowHandler(msg) (msg->overflow_handler != NULL)
-#endif
-
-void SZ_Clear (sizebuf_t *buf);
-void SZ_InitEx (sizebuf_t *buf, byte *data, const int length, qbool allowoverflow);
-void SZ_Init (sizebuf_t *buf, byte *data, const int length);
-void *SZ_GetSpace (sizebuf_t *buf, const int length);
-void SZ_Write (sizebuf_t *buf, const void *data, int length);
-void SZ_Print (sizebuf_t *buf, const char *data);
+#include "sizebuf.h"
 
 //============================================================================
 
@@ -77,8 +57,10 @@ void MSG_WriteString (sizebuf_t *sb, const char *s);
 void MSG_WriteCoord (sizebuf_t *sb, const float f);
 void MSG_WriteAngle (sizebuf_t *sb, const float f);
 void MSG_WriteAngle16 (sizebuf_t *sb, const float f);
+qbool MSG_WriteSoundListChunk(sizebuf_t *msg, char *const *sounds,
+                            int count, int cursor, int limit, int *next);
 void MSG_WriteLongCoord (sizebuf_t* sb, float f);
-void MSG_WriteDeltaUsercmd (sizebuf_t *sb, const struct usercmd_s *from, const struct usercmd_s *cmd, unsigned int mvdsv_extensions);
+int MSG_WriteDeltaUsercmd (sizebuf_t *sb, const struct usercmd_s *from, const struct usercmd_s *cmd, unsigned int mvdsv_extensions);
 
 extern int msg_readcount;
 extern qbool msg_badread; // set if a read goes beyond end of message
@@ -96,7 +78,7 @@ char *MSG_ReadStringLine (void);
 float MSG_ReadCoord (void);
 float MSG_ReadAngle (void);
 float MSG_ReadAngle16 (void);
-void MSG_ReadDeltaUsercmd (const struct usercmd_s *from, struct usercmd_s *cmd);
+void MSG_ReadDeltaUsercmd (const struct usercmd_s *from, struct usercmd_s *cmd, int protoversion);
 
 void MSG_ReadData (void *data, int len);
 void MSG_ReadSkip(int bytes);
@@ -142,6 +124,7 @@ char *COM_Argv (int arg); // range and null checked
 int COM_Argc (void);
 
 void COM_InitArgv (int argc, char **argv);
+void COM_Init(void);
 
 //============================================================
 // Alternative variant manipulation with info strings
@@ -252,5 +235,22 @@ qbool COM_FileExists(char *path);
 
 // Name comparison: case insensitive, red/white text insensitive
 int Q_namecmp(const char* s1, const char* s2);
+
+extern char com_gamedir[MAX_OSPATH];
+extern char com_basedir[MAX_OSPATH];
+extern char com_gamedirfile[MAX_QPATH];
+#define fs_gamedir com_gamedir
+
+void FS_InitFilesystem(void);
+void FS_Shutdown(void);
+long FS_FileLength(FILE *f);
+void FS_CreatePath(char *path);
+qbool FS_SetGamedir(char *dir, qbool force);
+byte *FS_LoadGameConfig(const char *path, const char **search_path);
+byte *FS_LoadGameHunkFile(const char *path, int *len);
+byte *FS_LoadGameTempFile(const char *path, int *len);
+void COM_FileBase(const char *in, char *out);
+char *COM_SkipPathWritable(char *path);
+#define COM_FindParm COM_CheckParm
 
 #endif /* !__COMMON_H__ */

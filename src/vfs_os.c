@@ -14,25 +14,27 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  *     
+ * $Id: vfs_os.c,v 1.11 2007/10/10 17:30:43 dkure Exp $
  *             
  */
 
+#ifdef SERVERONLY
 #include "qwsvdef.h"
+#else
+#include "quakedef.h"
+#endif
 
-typedef struct
-{
-	vfsfile_t funcs; // <= must be at top/begining of struct
-
-	FILE *handle;
-
-} vfsosfile_t;
+#include "hash.h"
+#include "common.h"
+#include "fs.h"
+#include "vfs.h"
 
 //==================================
 // STDIO files (OS) - VFS Functions
 //==================================
 static int VFSOS_ReadBytes (struct vfsfile_s *file, void *buffer, int bytestoread, vfserrno_t *err)
 {
-	int r;
+	size_t r;
 	vfsosfile_t *intfile = (vfsosfile_t*)file;
 
 	if (bytestoread < 0)
@@ -43,19 +45,19 @@ static int VFSOS_ReadBytes (struct vfsfile_s *file, void *buffer, int bytestorea
 	if (err) // if bytestoread <= 0 it will be treated as non error even we read zero bytes
 		*err = ((r || bytestoread <= 0) ? VFSERR_NONE : VFSERR_EOF);
 
-	return r;
+	return (int)r;
 }
 
 static int VFSOS_WriteBytes (struct vfsfile_s *file, const void *buffer, int bytestowrite)
 {
 	vfsosfile_t *intfile = (vfsosfile_t*)file;
-	return fwrite(buffer, 1, bytestowrite, intfile->handle);
+	return (int)fwrite(buffer, 1, bytestowrite, intfile->handle);
 }
 
 static int VFSOS_Seek (struct vfsfile_s *file, unsigned long pos, int whence)
 {
 	vfsosfile_t *intfile = (vfsosfile_t*)file;
-	return fseek(intfile->handle, pos, whence);
+	return (int)fseek(intfile->handle, pos, whence);
 }
 
 static unsigned long VFSOS_Tell (struct vfsfile_s *file)
@@ -111,7 +113,7 @@ vfsfile_t *FS_OpenTemp(void)
 }
 
 // VFS-XXX: This is slightly different to fs.c version in that we don't take in a FILE *f
-vfsfile_t *VFSOS_Open(char *osname, char *mode)
+vfsfile_t *VFSOS_Open(const char *osname, char *mode)
 {
 	FILE *f;
 	vfsosfile_t *file;
@@ -138,7 +140,7 @@ vfsfile_t *VFSOS_Open(char *osname, char *mode)
 	if (!f)
 		return NULL;
 
-	file = Q_calloc(1, sizeof(vfsosfile_t));
+	file = Q_calloc_named(1, sizeof(vfsosfile_t), osname);
 
 	file->funcs.ReadBytes  = ( strchr(mode, 'r')                      ? VFSOS_ReadBytes  : NULL);
 	file->funcs.WriteBytes = ((strchr(mode, 'w') || strchr(mode, 'a'))? VFSOS_WriteBytes : NULL);
@@ -159,7 +161,8 @@ vfsfile_t *FSOS_OpenVFS(void *handle, flocation_t *loc, char *mode)
 {
 	char diskname[MAX_OSPATH];
 
-	snprintf(diskname, sizeof(diskname), "%s/%s", (char*)handle, loc->rawname);
+	if (!FS_FormatOSPath(diskname, sizeof(diskname), "%s/%s", (char *)handle, loc->rawname))
+		return NULL;
 
 	return VFSOS_Open(diskname, mode);
 }
@@ -218,7 +221,8 @@ static qbool FSOS_FLocate(void *handle, flocation_t *loc, const char *filename, 
 */
 
 // check a file in the directory tree
-	snprintf (netpath, sizeof(netpath)-1, "%s/%s",(char*)handle, filename);
+	if (!FS_FormatOSPath(netpath, sizeof(netpath), "%s/%s", (char *)handle, filename))
+		return false;
 
 	// VFS-FIXME: This could be optimised to only do this once and save the result!
 	f = fopen(netpath, "rb");
@@ -242,11 +246,16 @@ static qbool FSOS_FLocate(void *handle, flocation_t *loc, const char *filename, 
 void FSOS_ReadFile(void *handle, flocation_t *loc, char *buffer)
 {
 	FILE *f;
+	int read;
+
 	f = fopen(loc->rawname, "rb");
 	if (!f)	//err...
 		return;
 	fseek(f, loc->offset, SEEK_SET);
-	fread(buffer, 1, loc->len, f);
+	read = (int)fread(buffer, 1, loc->len, f);
+	if (read != loc->len) {
+		Con_Printf ("Can't read file \"%s\" (%d bytes, expected %d)\n", loc->rawname, read, loc->len);
+	}
 	fclose(f);
 }
 
@@ -262,7 +271,6 @@ searchpathfuncs_t osfilefuncs = {
 	FSOS_FLocate,
 	FSOS_ReadFile,
 	FSOS_EnumerateFiles,
-	NULL,
 	NULL,
 	FSOS_OpenVFS
 };

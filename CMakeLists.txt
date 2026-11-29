@@ -35,6 +35,7 @@ set(SRC_COMMON
 	"${DIR_SRC}/build.c"
 	"${DIR_SRC}/cmd.c"
 	"${DIR_SRC}/cmodel.c"
+	"${DIR_SRC}/com_msg.c"
 	"${DIR_SRC}/common.c"
 	"${DIR_SRC}/crc.c"
 	"${DIR_SRC}/cvar.c"
@@ -57,6 +58,7 @@ set(SRC_COMMON
 	"${DIR_SRC}/pr_exec.c"
 	"${DIR_SRC}/sha1.c"
 	"${DIR_SRC}/sha3.c"
+	"${DIR_SRC}/sizebuf.c"
 	"${DIR_SRC}/sv_broadcast.c"
 	"${DIR_SRC}/sv_ccmds.c"
 	"${DIR_SRC}/sv_demo.c"
@@ -83,7 +85,8 @@ set(SRC_COMMON
 # Check build target, and included sources
 if(UNIX)
 	list(APPEND SRC_COMMON
-		"${DIR_SRC}/sv_sys_unix.c"
+		"${DIR_SRC}/sv_sys_posix.c"
+		"${DIR_SRC}/sys_posix.c"
 	)
 	# Check for curl, and include sources and libs, if found
 	find_package(CURL)
@@ -97,6 +100,7 @@ if(UNIX)
 else()
 	list(APPEND SRC_COMMON
 		"${DIR_SRC}/sv_sys_win.c"
+		"${DIR_SRC}/sys_win_shared.c"
 		"${DIR_SRC}/sv_windows.c"
 		"${DIR_SRC}/winquake.rc"
 	)
@@ -145,6 +149,31 @@ if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
 	set(TARGET_TYPE WIN32)
 endif()
 add_executable(${PROJECT_NAME} ${TARGET_TYPE} ${SRC_COMMON})
+
+option(MVDSV_WITH_ZIP "Mount PK3 and PK4 archives when minizip and zlib are available" ON)
+if(MVDSV_WITH_ZIP)
+	find_package(ZLIB QUIET)
+	if(ZLIB_FOUND)
+		find_package(unofficial-minizip CONFIG QUIET)
+		if(TARGET unofficial::minizip::minizip)
+			set(MVDSV_MINIZIP unofficial::minizip::minizip)
+		else()
+			find_path(MINIZIP_INCLUDE_DIR NAMES unzip.h PATH_SUFFIXES minizip)
+			find_library(MINIZIP_LIBRARY NAMES minizip)
+			if(MINIZIP_INCLUDE_DIR AND MINIZIP_LIBRARY)
+				set(MVDSV_MINIZIP "${MINIZIP_LIBRARY}")
+				target_include_directories(${PROJECT_NAME} PRIVATE "${MINIZIP_INCLUDE_DIR}")
+			endif()
+		endif()
+	endif()
+	if(MVDSV_MINIZIP)
+		target_sources(${PROJECT_NAME} PRIVATE "${DIR_SRC}/vfs_zip.c")
+		target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_ZIP)
+		target_link_libraries(${PROJECT_NAME} ${MVDSV_MINIZIP} ZLIB::ZLIB)
+	else()
+		message(STATUS "PK3/PK4 support disabled (minizip and zlib are required)")
+	endif()
+endif()
 set_target_properties(${PROJECT_NAME}
 	PROPERTIES #PREFIX "" # Strip lib prefix.
 	C_VISIBILITY_PRESET hidden # Hide all symbols unless excplicitly marked to export.
@@ -180,9 +209,8 @@ endif()
 # Set defines for the build
 target_compile_definitions(${PROJECT_NAME} PRIVATE SERVERONLY)
 target_compile_definitions(${PROJECT_NAME} PRIVATE USE_PR2)
-target_compile_definitions(${PROJECT_NAME} PRIVATE MVD_PEXT1_SERVERSIDEWEAPON=4)
-target_compile_definitions(${PROJECT_NAME} PRIVATE MVD_PEXT1_SERVERSIDEWEAPON2=64)
-target_compile_definitions(${PROJECT_NAME} PRIVATE FTE_PEXT2_VOICECHAT=0x00000002)
+target_compile_definitions(${PROJECT_NAME} PRIVATE SV_HAS_CSQC)
+target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_VOICECHAT)
 
 if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
 	target_compile_definitions(${PROJECT_NAME} PRIVATE __BIG_ENDIAN__Q__)
