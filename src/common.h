@@ -237,6 +237,7 @@ qbool COM_FileExists(char *path);
 int Q_namecmp(const char* s1, const char* s2);
 
 extern char com_gamedir[MAX_OSPATH];
+extern char com_basedir[MAX_OSPATH];
 extern char com_gamedirfile[MAX_QPATH];
 #define fs_gamedir com_gamedir
 
