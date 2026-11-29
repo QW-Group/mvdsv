@@ -63,9 +63,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "hash.h"
 #include "protocol.h"
-#ifdef FTE_PEXT_CSQC
-#define SV_HAS_CSQC
-#endif
 
 #include "common.h"
 #include "net.h"

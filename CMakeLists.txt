@@ -209,6 +209,7 @@ endif()
 # Set defines for the build
 target_compile_definitions(${PROJECT_NAME} PRIVATE SERVERONLY)
 target_compile_definitions(${PROJECT_NAME} PRIVATE USE_PR2)
+target_compile_definitions(${PROJECT_NAME} PRIVATE SV_HAS_CSQC)
 target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_VOICECHAT)
 
 if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
