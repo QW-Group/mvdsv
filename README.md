@@ -1,3 +1,7 @@
+<div align="center">
+⚠️ This repository is no longer updated as <a href="https://github.com/QW-Group/ezquake-source">ezQuake</a> can now produce an equivalent headless ezquakesv server ⚠️
+</div>
+
 # MVDSV: a QuakeWorld server
 ![MVDSV Logo](https://raw.githubusercontent.com/QW-Group/mvdsv/master/resources/logo/mvdsv.png)
 
